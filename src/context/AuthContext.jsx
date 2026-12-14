@@ -9,7 +9,10 @@ export const AuthProvider = ({ children }) => {
   const [estate, setEstate] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchMe = useCallback(async () => {
+  // Only a real "no" (401/403) signs you out. If the API is restarting or
+  // the network blips, try again a few times instead of dropping the session.
+  const fetchMe = useCallback(async (attempt = 0) => {
+    const n = typeof attempt === 'number' ? attempt : 0;
     try {
       const { data } = await authAPI.getMe();
       const u = data.data;
@@ -17,16 +20,18 @@ export const AuthProvider = ({ children }) => {
       if (u?.estateId && typeof u.estateId === 'object') {
         setEstate(u.estateId);
       }
-    } catch {
+      setLoading(false);
+    } catch (err) {
+      const status = err?.response?.status;
+      if (status !== 401 && status !== 403 && n < 4) { setTimeout(() => fetchMe(n + 1), 1500 * (n + 1)); return; }
       setUser(null);
-      localStorage.removeItem('accessToken');
-    } finally {
+      if (status === 401 || status === 403) { localStorage.removeItem('accessToken'); localStorage.removeItem('refreshToken'); }
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    const token = localStorage.getItem('accessToken');
+    const token = localStorage.getItem('accessToken') || localStorage.getItem('refreshToken');
     if (token) {
       fetchMe();
     } else {
@@ -45,8 +50,9 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     const { data } = await authAPI.login({ email, password });
-    const { user: u, accessToken, estate: e } = data.data;
+    const { user: u, accessToken, refreshToken, estate: e } = data.data;
     localStorage.setItem('accessToken', accessToken);
+    if (refreshToken) localStorage.setItem('refreshToken', refreshToken);
     flushSync(() => {
       setUser(u);
       setEstate(e);
@@ -56,16 +62,18 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async () => {
     await import('../utils/push').then((m) => m.disablePush()).catch(() => {});
-    await authAPI.logout().catch(() => {});
+    await authAPI.logout(localStorage.getItem('refreshToken')).catch(() => {});
     localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
     setUser(null);
     setEstate(null);
   };
 
   const register = async (formData) => {
     const { data } = await authAPI.register(formData);
-    const { user: u, accessToken, estate: e } = data.data;
+    const { user: u, accessToken, refreshToken, estate: e } = data.data;
     localStorage.setItem('accessToken', accessToken);
+    if (refreshToken) localStorage.setItem('refreshToken', refreshToken);
     flushSync(() => {
       setUser(u);
       if (e) setEstate(e);
