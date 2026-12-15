@@ -184,6 +184,9 @@ export const podcastAPI = {
 export const planAPI = {
   getMySubscription: () => api.get('/plans/my-subscription'),
   getPublicPlans: () => api.get('/plans/public'),
+  // Sector pricing (schools, campuses, hotels, hospitals, industrial): priced for a size
+  getOffers: (siteType, size) => api.get('/plans/offers', { params: { siteType, size } }),
+  getMyOffers: (size) => api.get('/plans/my-offers', { params: size ? { size } : {} }),
   initializeUpgrade: (data) => api.post('/plans/upgrade/initialize', data),
   verifyUpgrade: (reference) => api.get(`/plans/upgrade/verify/${reference}`),
 };

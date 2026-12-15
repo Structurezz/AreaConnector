@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useRef, useState, useCallback } from 'react';
 import { PageLoader, LogoLoader } from '../components/ui/Spinner';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { planAPI } from '../api';
@@ -10,7 +10,7 @@ import {
   Check, X, Zap, RefreshCw, ArrowRight, Crown, Star, Shield,
   Music, MessageSquare, CreditCard, BarChart2, Users, Home,
   Megaphone, ShoppingBag, Sparkles, Headphones, Code2, Palette,
-  Phone, CheckCircle, Infinity,
+  Phone, CheckCircle, Infinity, Hash,
 } from 'lucide-react';
 
 const fmt     = (n) => `₦${n.toLocaleString()}`;
@@ -109,23 +109,14 @@ function savePct(monthly, annual) {
   return pct > 0 ? `Save ${pct}%` : null;
 }
 
+// Paystack return (?ref=PLAN-…) for every kind of site, then the estate plans
+// as before, or the sector-priced offers for schools, campuses, hotels,
+// hospitals and industrial sites (server utils/sectorPricing).
 export default function Upgrade() {
   const location  = useLocation();
   const navigate  = useNavigate();
-  const { sub, planName, planColor } = usePlan();
   const site = useSite();
-  const st = (str) => siteText(str, site);
-  // Per-head billing word: "resident" on estates, "guest" / "patient" / "student" elsewhere
-  const perOne = site.isEstate ? 'resident' : lower(site.terms.member.split(' / ')[0]);
-
-  const [plans, setPlans]               = useState([]);
-  const [selectedPlanId, setSelectedPlanId] = useState(null);
-  const [billingModel, setBillingModel] = useState('flat');
-  const [cycle, setCycle]               = useState('monthly');
-  const [residentCount, setResidentCount] = useState('');
-  const [loading, setLoading]           = useState(true);
-  const [paying, setPaying]             = useState(false);
-  const [verifying, setVerifying]       = useState(false);
+  const [verifying, setVerifying] = useState(false);
 
   // Handle Paystack return
   useEffect(() => {
@@ -152,6 +143,35 @@ export default function Upgrade() {
       }
     })();
   }, []);
+
+  if (verifying) {
+    return (
+      <div className="min-h-[calc(100dvh-11rem)] lg:min-h-[calc(100dvh-9rem)] flex items-center justify-center">
+        <div className="glass-card p-12 text-center">
+          <LogoLoader size={56} showPhrase={false} className="mx-auto mb-4" />
+          <p className="font-bold text-lg" style={{ color: '#0F172A' }}>Confirming your upgrade…</p>
+          <p className="text-sm mt-1" style={{ color: '#94A3B8' }}>Please wait, do not close this tab.</p>
+        </div>
+      </div>
+    );
+  }
+  return site.isEstate ? <EstateUpgrade /> : <SectorUpgrade />;
+}
+
+function EstateUpgrade() {
+  const { sub, planName, planColor } = usePlan();
+  const site = useSite();
+  const st = (str) => siteText(str, site);
+  // Per-head billing word: "resident" on estates, "guest" / "patient" / "student" elsewhere
+  const perOne = site.isEstate ? 'resident' : lower(site.terms.member.split(' / ')[0]);
+
+  const [plans, setPlans]               = useState([]);
+  const [selectedPlanId, setSelectedPlanId] = useState(null);
+  const [billingModel, setBillingModel] = useState('flat');
+  const [cycle, setCycle]               = useState('monthly');
+  const [residentCount, setResidentCount] = useState('');
+  const [loading, setLoading]           = useState(true);
+  const [paying, setPaying]             = useState(false);
 
   // Load public plans
   useEffect(() => {
@@ -253,18 +273,6 @@ export default function Upgrade() {
       setPaying(false);
     }
   }, [selectedPlan, billingModel, cycle, residentCount]);
-
-  if (verifying) {
-    return (
-      <div className="min-h-[calc(100dvh-11rem)] lg:min-h-[calc(100dvh-9rem)] flex items-center justify-center">
-        <div className="glass-card p-12 text-center">
-          <LogoLoader size={56} showPhrase={false} className="mx-auto mb-4" />
-          <p className="font-bold text-lg" style={{ color: '#0F172A' }}>Confirming your upgrade…</p>
-          <p className="text-sm mt-1" style={{ color: '#94A3B8' }}>Please wait, do not close this tab.</p>
-        </div>
-      </div>
-    );
-  }
 
   const price = priceDisplay();
 
@@ -666,6 +674,341 @@ export default function Upgrade() {
             </div>
           )}
         </>
+      )}
+    </div>
+  );
+}
+
+// ── Schools, campuses, hotels, hospitals, industrial: priced by size ────────
+// The manager states the size (prefilled from the saved one); GET
+// /plans/my-offers prices each offer for it and POST /plans/upgrade/initialize
+// takes { offerKey, size, cycle }. A school's free Starter needs no payment.
+function SectorUpgrade() {
+  const { sub, planName, planColor } = usePlan();
+  const site = useSite();
+  const st = (str) => siteText(str, site);
+  const siteWord = lower(site.terms.site);
+
+  const [data, setData]       = useState(null);
+  const [size, setSize]       = useState('');
+  const [selectedKey, setSelectedKey] = useState(null);
+  const [cycle, setCycle]     = useState(sub?.cycle === 'annual' ? 'annual' : 'monthly');
+  const [fetching, setFetching] = useState(true);
+  const [paying, setPaying]   = useState(false);
+  const firstLoad = useRef(true);
+  const keyRef = useRef(selectedKey);
+  keyRef.current = selectedKey;
+
+  const n = parseInt(size, 10) || 0;
+  const yearly = site.type === 'university'; // campuses are priced per year
+  const activeCycle = yearly ? 'annual' : cycle;
+
+  // Priced for the typed size (debounced); with none typed the server uses the
+  // saved size, which then prefills the input once
+  useEffect(() => {
+    let live = true;
+    setFetching(true);
+    const t = setTimeout(() => {
+      planAPI.getMyOffers(n || undefined)
+        .then(({ data: res }) => {
+          if (!live) return;
+          const d = res.data;
+          setData(d);
+          if (firstLoad.current) { firstLoad.current = false; if (!n && d?.size) setSize(String(d.size)); }
+          const fits = (d?.offers || []).filter(o => o.fits !== false);
+          const keep = fits.find(o => o.key === keyRef.current) || fits.find(o => o.key === sub?.offerKey) || fits[0];
+          setSelectedKey(keep?.key || null);
+        })
+        .catch(() => { if (live) { toast.error('Failed to load plans'); setData(d => d || { offers: [] }); } })
+        .finally(() => { if (live) setFetching(false); });
+    }, data ? 400 : 0);
+    return () => { live = false; clearTimeout(t); };
+  }, [n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const units  = data?.units || 'members';
+  const offers = data?.offers || [];
+  const selected = offers.find(o => o.key === selectedKey && o.fits !== false) || null;
+  const color  = selected?.color || '#10B981';
+
+  const isActive = sub?.status === 'active';
+  const isTrial  = sub?.status === 'trial';
+  const isCurrent = !!selected && sub?.offerKey === selected.key && (isActive || (selected.free && sub?.free));
+
+  const handleActivate = useCallback(async () => {
+    if (!selected) return;
+    if (!n) { toast.error(`Enter how many ${units} first`); return; }
+    setPaying(true);
+    try {
+      const { data: res } = await planAPI.initializeUpgrade({ offerKey: selected.key, size: n, cycle: activeCycle });
+      if (res.free) {
+        toast.success(res.message || `You're on ${selected.name}. Refreshing…`);
+        setTimeout(() => window.location.replace('/upgrade'), 1500);
+        return;
+      }
+      if (res.data?.authorizationUrl) window.location.href = res.data.authorizationUrl;
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Could not start payment');
+    } finally {
+      setPaying(false);
+    }
+  }, [selected, n, activeCycle, units]);
+
+  const priceOf = (o) => (activeCycle === 'annual' ? o.annual : o.monthly);
+  const bullets = selected ? getBullets(selected.features).map(st) : [];
+
+  return (
+    <div className="space-y-8 animate-fade-in pb-16">
+      {/* ── Header ── */}
+      <div className="text-center max-w-2xl mx-auto">
+        <div className="flex items-center justify-center gap-2 mb-3">
+          <Crown size={22} className="text-emerald-600" />
+          <span className="text-sm font-semibold text-emerald-600 uppercase tracking-widest">Subscription</span>
+        </div>
+        <h1 className="text-3xl font-bold mb-2" style={{ color: '#0F172A' }}>
+          {isActive ? 'Manage your plan' : isTrial ? 'Your trial is active' : 'Activate your subscription'}
+        </h1>
+        <p className="text-sm" style={{ color: '#94A3B8' }}>
+          {isActive
+            ? <>On <span className="font-semibold" style={{ color: planColor }}>{planName}</span> · {sub?.free ? 'Free' : sub?.cycle === 'annual' ? 'Annual billing' : 'Monthly billing'}</>
+            : `Priced for the size of your ${siteWord}.`}
+        </p>
+      </div>
+
+      {/* ── Trial banner ── */}
+      {isTrial && sub?.trialEndsAt && (
+        <div className="max-w-2xl mx-auto rounded-2xl p-4 flex items-center gap-3"
+          style={{ background: '#F0FDF4', border: '1px solid rgba(16,185,129,0.25)' }}>
+          <CheckCircle size={20} className="text-emerald-600 flex-shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="font-semibold text-sm text-emerald-700">Free trial active</div>
+            <div className="text-xs" style={{ color: '#475569' }}>
+              Expires {new Date(sub.trialEndsAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}.
+              {` Activate before then to keep your ${siteWord} running.`}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Size ── */}
+      <div className="max-w-2xl mx-auto glass-card p-5">
+        <label className="text-xs font-semibold uppercase tracking-wider mb-2 block" style={{ color: '#94A3B8' }}>
+          How many {units} does your {siteWord} have?
+        </label>
+        <div className="relative">
+          <Hash size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2" style={{ color: '#94A3B8' }} />
+          <input type="number" min="1" inputMode="numeric" className="input-field" style={{ paddingLeft: 36 }}
+            placeholder="e.g. 400" value={size}
+            onChange={e => setSize(e.target.value.replace(/[^0-9]/g, ''))} />
+        </div>
+        <p className="text-xs mt-1.5" style={{ color: '#94A3B8' }}>
+          Prices update as you type. We bill on the larger of this and the {units} we can count on AreaConnector.
+        </p>
+      </div>
+
+      {!data ? (
+        <PageLoader variant="section" />
+      ) : offers.length === 0 ? (
+        <div className="max-w-2xl mx-auto glass-card p-12 text-center">
+          <CreditCard size={36} className="mx-auto mb-3" style={{ color: '#CBD5E1' }} />
+          <p className="font-semibold" style={{ color: '#0F172A' }}>No plans available</p>
+          <p className="text-sm mt-1" style={{ color: '#94A3B8' }}>Contact our team to set up your subscription.</p>
+        </div>
+      ) : (
+        <div className={`space-y-8 transition-opacity ${fetching ? 'opacity-60' : ''}`}>
+          {/* ── Offer selector ── */}
+          {offers.length > 1 && (
+            <div className="max-w-2xl mx-auto">
+              <p className="text-xs font-semibold uppercase tracking-wider mb-3 text-center" style={{ color: '#94A3B8' }}>
+                Choose a plan
+              </p>
+              <div className={`grid gap-3 ${offers.length === 2 ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3'}`}>
+                {offers.map(o => {
+                  const c = o.color || '#10B981';
+                  const on = o.key === selected?.key;
+                  const off = o.fits === false;
+                  return (
+                    <button key={o.key} disabled={off} onClick={() => setSelectedKey(o.key)}
+                      className="relative rounded-2xl p-4 text-left transition-all disabled:cursor-not-allowed"
+                      style={on
+                        ? { border: `2px solid ${c}`, background: c + '0E' }
+                        : { border: '2px solid #E2E8F0', background: off ? '#F8FAFC' : '#FFFFFF', opacity: off ? 0.55 : 1 }}>
+                      <div className="flex items-center gap-2 mb-1.5">
+                        <div className="w-6 h-6 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: c + '18' }}>
+                          <CreditCard size={13} style={{ color: c }} />
+                        </div>
+                        <span className="font-bold text-sm" style={{ color: '#0F172A' }}>{o.name}</span>
+                      </div>
+                      {o.free
+                        ? <div className="text-sm font-semibold text-emerald-600">Free</div>
+                        : <div className="text-sm font-semibold" style={{ color: c }}>
+                            {fmt(priceOf(o))}<span className="text-xs font-normal" style={{ color: '#94A3B8' }}>{activeCycle === 'annual' ? '/yr' : '/mo'}</span>
+                          </div>}
+                      <p className="text-xs mt-1 line-clamp-2" style={{ color: '#94A3B8' }}>
+                        {off ? `Up to ${o.maxSize?.toLocaleString()} ${units} only` : o.note}
+                      </p>
+                      {on && (
+                        <div className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full flex items-center justify-center" style={{ background: c }}>
+                          <Check size={11} style={{ color: '#FFF' }} />
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* ── Main offer card ── */}
+          {selected && (
+            <div className="max-w-2xl mx-auto">
+              <div className="glass-card overflow-hidden" style={{ border: `1px solid ${color}33` }}>
+                <div className="px-6 pt-6 pb-4" style={{ borderBottom: '1px solid #E2E8F0' }}>
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0"
+                      style={{ background: color + '14', border: `1px solid ${color}30` }}>
+                      <CreditCard size={22} style={{ color }} />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-lg" style={{ color: '#0F172A' }}>{selected.name}</span>
+                        {selected.free && (
+                          <span className="text-xs font-bold px-2 py-0.5 rounded-full"
+                            style={{ background: 'rgba(16,185,129,0.10)', color: '#10B981', border: '1px solid rgba(16,185,129,0.2)' }}>
+                            Free for schools
+                          </span>
+                        )}
+                        {isCurrent && (
+                          <span className="text-xs font-bold px-2 py-0.5 rounded-full"
+                            style={{ background: 'rgba(16,185,129,0.10)', color: '#10B981', border: '1px solid rgba(16,185,129,0.2)' }}>
+                            Current plan
+                          </span>
+                        )}
+                      </div>
+                      {selected.note && <p className="text-sm mt-0.5" style={{ color: '#475569' }}>{selected.note}</p>}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-6 pt-5">
+                  {/* Cycle selector (campuses are yearly only) */}
+                  {!selected.free && !yearly && (
+                    <div className="mb-5">
+                      <p className="text-xs font-semibold uppercase tracking-wider mb-3" style={{ color: '#94A3B8' }}>Billing cycle</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[['monthly', 'Monthly', `${fmt(selected.monthly)}/mo`], ['annual', 'Annual', `${fmt(selected.annual)}/yr`]].map(([id, label, sub2]) => (
+                          <button key={id} onClick={() => setCycle(id)}
+                            className="py-3 px-4 rounded-xl text-sm font-semibold transition-all text-left"
+                            style={cycle === id
+                              ? { border: `1px solid ${color}60`, background: color + '0E', color }
+                              : { border: '1px solid #E2E8F0', color: '#94A3B8', background: '#FFFFFF' }}>
+                            <div className="flex items-center justify-between">
+                              <span>{label}</span>
+                              {id === 'annual' && cycle !== 'annual' && savePct(selected.monthly, selected.annual) && (
+                                <span className="text-[10px] text-emerald-500 font-bold">{savePct(selected.monthly, selected.annual)}</span>
+                              )}
+                            </div>
+                            <div className="text-xs mt-0.5" style={{ color: cycle === id ? color : '#94A3B8' }}>{sub2}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Price summary */}
+                  <div className="rounded-xl p-4 mb-5" style={{ background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                    {selected.free ? (
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="text-3xl font-black text-emerald-600">Free</span>
+                        <span className="text-sm" style={{ color: '#94A3B8' }}>up to {selected.maxSize?.toLocaleString()} {units}</span>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-3xl font-black" style={{ color: '#0F172A' }}>{fmt(priceOf(selected))}</span>
+                          <span className="text-sm" style={{ color: '#94A3B8' }}>{activeCycle === 'annual' ? '/year' : '/month'}</span>
+                        </div>
+                        {selected.perUnit && n > 0 && (
+                          <div className="text-xs mt-1 font-medium" style={{ color }}>
+                            {fmt(selected.perUnit.amount)} × {n.toLocaleString()} {units} per {selected.perUnit.per}
+                            {selected.minimum && selected.perUnit.amount * n < selected.minimum.amount ? ` · minimum ${fmt(selected.minimum.amount)}/${selected.minimum.per} applies` : ''}
+                          </div>
+                        )}
+                        {activeCycle === 'annual' && !yearly && (
+                          <div className="text-xs mt-1 font-medium" style={{ color }}>
+                            {fmt(Math.round(selected.annual / 12))}/mo · {savePct(selected.monthly, selected.annual) || 'Annual'} vs monthly
+                          </div>
+                        )}
+                        {activeCycle === 'monthly' && (
+                          <div className="text-xs mt-1 font-medium" style={{ color }}>or {fmt(selected.annual)}/year{savePct(selected.monthly, selected.annual) ? ` — ${savePct(selected.monthly, selected.annual)}` : ''}</div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {bullets.length > 0 && (
+                  <div className="px-6 pb-5">
+                    <p className="text-xs font-semibold uppercase tracking-wider mb-3" style={{ color: '#94A3B8' }}>What's included</p>
+                    <div className="grid grid-cols-2 gap-y-2 gap-x-4">
+                      {bullets.map(f => (
+                        <div key={f} className="flex items-center gap-2 text-sm" style={{ color: '#475569' }}>
+                          <Check size={13} style={{ color, flexShrink: 0 }} />
+                          {f}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* CTA */}
+                <div className="px-6 pb-6">
+                  <button onClick={handleActivate} disabled={paying || fetching || isCurrent || !n}
+                    className="w-full py-3.5 rounded-xl font-bold text-white disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2"
+                    style={{ background: color }}
+                    onMouseEnter={e => { if (!e.currentTarget.disabled) e.currentTarget.style.opacity = '0.88'; }}
+                    onMouseLeave={e => { e.currentTarget.style.opacity = '1'; }}>
+                    {paying ? (
+                      <><RefreshCw size={16} className="animate-spin" /> {selected.free ? 'Switching…' : 'Redirecting to payment…'}</>
+                    ) : isCurrent ? (
+                      <><CheckCircle size={16} /> {selected.name} Active</>
+                    ) : !n ? (
+                      <>Enter your {units} to continue</>
+                    ) : selected.free ? (
+                      <>Switch to {selected.name} (free) <ArrowRight size={16} /></>
+                    ) : isActive ? (
+                      <>Switch to {selected.name} <ArrowRight size={16} /></>
+                    ) : (
+                      <>Activate {selected.name} <ArrowRight size={16} /></>
+                    )}
+                  </button>
+                  {!isCurrent && !selected.free && (
+                    <p className="text-center text-xs mt-2" style={{ color: '#CBD5E1' }}>Secure payment via Paystack · Cancel anytime</p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ── Talk to us ── */}
+          <div className="max-w-2xl mx-auto">
+            <div className="glass-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <Crown size={15} className="text-indigo-500" />
+                  <span className="font-bold text-sm" style={{ color: '#0F172A' }}>Several sites or special terms?</span>
+                </div>
+                <p className="text-sm" style={{ color: '#475569' }}>
+                  Group pricing, custom branding, API access and an SLA. Talk to our team.
+                </p>
+              </div>
+              <a href="mailto:hello@area-connector.com"
+                className="flex-shrink-0 inline-flex items-center gap-2 text-sm font-semibold px-5 py-2.5 rounded-xl transition-all whitespace-nowrap"
+                style={{ border: '1px solid #E2E8F0', color: '#0F172A', background: '#FFFFFF' }}>
+                <Phone size={14} /> Contact sales
+              </a>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

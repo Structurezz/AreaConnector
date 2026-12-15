@@ -1,5 +1,5 @@
 import AddressAutocomplete from '../components/ui/AddressAutocomplete';
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -10,6 +10,7 @@ import toast from 'react-hot-toast';
 import { MobileAuthShell, DesktopAuthShell } from '../components/auth/AuthShell';
 import SiteTypePicker from '../components/site/SiteTypePicker';
 import { TERMS, SITE_TYPES } from '../utils/siteTypes';
+import { planAPI } from '../api';
 
 const TYPE_EXAMPLE = { school: 'Kings College', university: 'University of Lagos', hotel: 'Harbour View Hotel', industrial: 'Apapa Industrial Park', hospital: 'St. Mary’s Hospital' };
 
@@ -50,7 +51,25 @@ const TRIAL_PLAN = {
   features: ['All Growth plan features', 'Up to 200 members & unlimited gates', 'No credit card required', 'Cancel or upgrade any time'],
 };
 
-const fmt = n => '₦' + n.toLocaleString('en-NG');
+const fmt = n => '₦' + Math.round(n).toLocaleString('en-NG');
+
+// Non-estate sites are priced by size (server utils/sectorPricing). The words
+// until GET /plans/offers answers with its own `units`.
+const SIZE_UNITS = { school: 'students', university: 'students', hotel: 'rooms', hospital: 'beds', industrial: 'staff' };
+
+// A short bullet list from a plan's features object
+function offerBullets(f = {}) {
+  const lim = n => (n === -1 ? 'Unlimited' : n?.toLocaleString('en-NG'));
+  const out = [];
+  if (f.maxResidents != null) out.push(`Up to ${lim(f.maxResidents)} members`);
+  if (f.visitorManagement) out.push('Visitor & QR passes');
+  if (f.paymentSystem) out.push('Payments & wallet');
+  if (f.securityPortal) out.push('Guard mobile app');
+  if (f.communityChat) out.push('Chat & announcements');
+  if (f.analytics && f.analytics !== 'none') out.push('Analytics & insights');
+  if (f.prioritySupport) out.push('Priority support');
+  return out.slice(0, 6);
+}
 
 const Spinner = () => (
   <svg className="animate-spin" width={15} height={15} viewBox="0 0 24 24" fill="none">
@@ -327,10 +346,144 @@ function PlanStep({ selected, onSelect, onNext, onBack, loading, billingCycle, o
   );
 }
 
+/* ── Step 2 (schools, campuses, hotels, hospitals, industrial): priced by size ── */
+function SectorPlanStep({ siteType, size, onSize, selected, onSelect, billingCycle, onCycleChange, onNext, onBack, loading, error }) {
+  const { input } = useContext(Ui);
+  const [data, setData] = useState(null);
+  const [fetching, setFetching] = useState(false);
+  const selRef = useRef(selected);
+  selRef.current = selected;
+  const units = data?.units || SIZE_UNITS[siteType] || 'members';
+  const yearly = siteType === 'university'; // campuses are priced per year
+  const cycle = yearly ? 'annual' : billingCycle;
+  const n = parseInt(size, 10) || 0;
+
+  // Debounced: price the offers for this size
+  useEffect(() => {
+    let live = true;
+    setFetching(true);
+    const t = setTimeout(() => {
+      planAPI.getOffers(siteType, n)
+        .then(({ data: res }) => {
+          if (!live) return;
+          const d = res.data;
+          setData(d);
+          // Keep the chosen offer (with its new price) if it still fits, else the first one that does
+          const offers = d?.offers || [];
+          const cur = selRef.current && offers.find(o => o.key === selRef.current.key && o.fits !== false);
+          onSelect(cur || offers.find(o => o.fits !== false) || null);
+        })
+        .catch(() => { if (live) setData(d => d || { offers: [] }); })
+        .finally(() => { if (live) setFetching(false); });
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+  }, [siteType, n]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const offers = (data?.offers || []).filter(o => o.fits !== false);
+  const anyPaid = offers.some(o => !o.free);
+
+  return (
+    <div className="space-y-3.5">
+      <Heading title="Choose your plan" sub={`Priced for the size of your ${TERMS[siteType].site.toLowerCase()}. Paid plans start with a 14-day free trial.`}/>
+      <ErrorBox error={error}/>
+
+      <Field label={`How many ${units}?`}>
+        <div className="relative">
+          <Hash size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2" style={{ color: '#98A2B3' }}/>
+          <input className={input} style={{ paddingLeft: 38 }} type="number" inputMode="numeric" min="1"
+            placeholder={`e.g. ${siteType === 'hotel' ? 60 : siteType === 'hospital' ? 120 : siteType === 'industrial' ? 150 : 400}`}
+            value={size} onChange={e => onSize(e.target.value.replace(/[^0-9]/g, ''))}/>
+        </div>
+      </Field>
+
+      {/* Billing cycle */}
+      {anyPaid && !yearly && (
+        <div className="ax-seg flex items-center p-1 rounded-xl">
+          {[['monthly', 'Monthly'], ['annual', 'Annual']].map(([id, label]) => (
+            <button key={id} type="button" onClick={() => onCycleChange(id)}
+              className={`flex-1 py-1.5 rounded-lg text-[12.5px] font-semibold transition-all flex items-center justify-center gap-1.5 ${billingCycle === id ? 'ax-seg-on' : 'ax-seg-off'}`}>
+              {label}
+              {id === 'annual' && <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: 'rgba(16,185,129,0.15)', color: '#10B981' }}>Save 20%</span>}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Offers for this size */}
+      <div className={`space-y-2 transition-opacity ${fetching ? 'opacity-60' : ''}`}>
+        {!data && <div className="ax-panel-soft rounded-xl p-4 text-center ax-muted text-[12.5px]">Loading prices…</div>}
+        {data && offers.length === 0 && <div className="ax-panel-soft rounded-xl p-4 text-center ax-muted text-[12.5px]">No plans available right now. Please try again shortly.</div>}
+        {offers.map(o => {
+          const on = selected?.key === o.key;
+          const price = cycle === 'annual' ? o.annual : o.monthly;
+          const bullets = offerBullets(o.features);
+          return (
+            <button key={o.key} type="button" onClick={() => onSelect(o)}
+              className={`ax-panel w-full text-left rounded-xl p-3.5 transition-all ${on ? 'ax-panel-on' : ''}`}>
+              <div className="flex items-start gap-2.5">
+                <Radio on={on}/>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start justify-between gap-2 mb-1">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="ax-strong font-semibold text-[14px]">{o.name}</span>
+                        {o.free && <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: 'rgba(16,185,129,0.14)', color: '#10B981' }}>Schools only</span>}
+                      </div>
+                      {o.note && <p className="ax-muted text-[11.5px] mt-0.5">{o.note}</p>}
+                    </div>
+                    <div className="text-right flex-shrink-0 leading-tight">
+                      {o.free ? (
+                        <div className="font-bold text-[14px]" style={{ color: '#10B981' }}>Free</div>
+                      ) : (
+                        <>
+                          <div className="ax-strong font-semibold text-[14px]">{fmt(price)}</div>
+                          <div className="ax-faint text-[10.5px]">{cycle === 'annual' ? '/year' : '/month'}</div>
+                          {cycle === 'annual' && <div className="text-[10.5px] font-semibold" style={{ color: '#10B981' }}>{fmt(o.annual / 12)}/mo</div>}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {o.perUnit && n > 0 && (
+                    <p className="text-[11px] font-semibold mb-1" style={{ color: '#10B981' }}>
+                      {fmt(o.perUnit.amount)} × {n.toLocaleString('en-NG')} {units}
+                      {o.minimum && o.perUnit.amount * n < o.minimum.amount ? ` · minimum ${fmt(o.minimum.amount)}/${o.minimum.per} applies` : ''}
+                    </p>
+                  )}
+                  {bullets.length > 0 && (
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 mt-1">
+                      {bullets.map(f => (
+                        <div key={f} className="ax-muted flex items-start gap-1.5 text-[11.5px]">
+                          <Check size={10} className="flex-shrink-0 mt-0.5" style={{ color: '#10B981' }} strokeWidth={3}/>{f}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <p className="ax-faint text-[11.5px] flex gap-1.5 items-start">
+        <CheckCircle size={13} className="flex-shrink-0 mt-px" style={{ color: '#10B981' }}/>
+        {yearly ? 'Campuses are billed per year. ' : 'Annual billing saves 20%. '}No credit card needed to start.
+      </p>
+
+      <div className="flex gap-3 pt-1">
+        <button type="button" onClick={onBack} className="ax-ghost"><ArrowLeft size={15}/> Back</button>
+        <button type="button" onClick={onNext} disabled={!selected || !n || fetching || loading} className="ax-btn flex-1">
+          {loading ? <><Spinner/> Creating…</> : selected?.free ? <>Start free <ArrowRight size={16}/></> : <>Start free trial <ArrowRight size={16}/></>}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /* ── Step 3: Done ── */
 const clearSignupDone = () => { try { sessionStorage.removeItem('ac:signupDone'); } catch { /* storage off */ } };
 
-function DoneStep({ estateName, estateCode, billingLabel, siteType }) {
+function DoneStep({ estateName, estateCode, billingLabel, siteType, free }) {
   const navigate = useNavigate();
   const type = siteType || 'estate';
   const word = TERMS[type].site;
@@ -341,7 +494,7 @@ function DoneStep({ estateName, estateCode, billingLabel, siteType }) {
           <CheckCircle size={30} color="#fff"/>
         </span>
         <div className="ax-title mt-5">You're in!</div>
-        <p className="ax-sub mt-1.5">Your {word.toLowerCase()} is live and your 14-day trial has started.</p>
+        <p className="ax-sub mt-1.5">Your {word.toLowerCase()} is live{free ? '.' : ' and your 14-day trial has started.'}</p>
       </div>
 
       <div className="ax-panel-soft rounded-xl p-4 space-y-3 text-[13.5px]">
@@ -394,6 +547,10 @@ export default function Register() {
   });
   const [estate, setEstate]   = useState({ estateName: searchParams.get('estate') || '', estateAddress: searchParams.get('address') || '', siteType: SITE_TYPES.includes(searchParams.get('type')) ? searchParams.get('type') : 'estate' });
   const [billingCycle, setBillingCycle] = useState('monthly');
+  // Non-estate sites: their size and the priced offer they picked
+  const [siteSize, setSiteSize] = useState((searchParams.get('size') || '').replace(/[^0-9]/g, ''));
+  const [offer, setOffer] = useState(null);
+  const isEstate = (estate.siteType || 'estate') === 'estate';
 
   // Pre-select plan from ?plan= URL param; default to free trial
   const planParam = searchParams.get('plan');
@@ -409,7 +566,10 @@ export default function Register() {
     setLoading(true);
     setError('');
     try {
-      const cycle = selectedPlan.isTrial ? 'monthly' : billingCycle;
+      if (!isEstate && !offer) throw new Error('Pick a plan first');
+      const cycle = !isEstate
+        ? (estate.siteType === 'university' ? 'annual' : billingCycle)
+        : selectedPlan.isTrial ? 'monthly' : billingCycle;
       const payload = {
         name: account.name, email: account.email, phone: account.phone,
         password: account.password, role: 'estate_manager',
@@ -421,14 +581,19 @@ export default function Register() {
         cycle,
       };
       if (searchParams.get('invite')) payload.inviteToken = searchParams.get('invite');
-      if (selectedPlan.isTrial) payload.trialDays = 14;
+      if (!isEstate) {
+        // Priced by sector and size: the server starts a 14-day trial of the offer (or the free school Starter)
+        Object.assign(payload, { siteSize: parseInt(siteSize, 10) || 0, offerKey: offer.key, planSlug: offer.planSlug, billingModel: 'flat' });
+      } else if (selectedPlan.isTrial) payload.trialDays = 14;
 
       // Keep this page (not the dashboard redirect) so the "You're in" step
       // with the estate code shows — App.jsx checks this flag
       try { sessionStorage.setItem('ac:signupDone', '1'); } catch { /* storage off */ }
       const user = await register(payload);
       const estateCode = user?.estate?.estateCode || user?.estateId?.estateCode || '—';
-      const billingLabel = selectedPlan.isTrial
+      const billingLabel = !isEstate
+        ? (offer.free ? `${offer.name} — Free` : `${offer.name} — 14-day trial, then ${cycle === 'annual' ? `${fmt(offer.annual)}/year` : `${fmt(offer.monthly)}/month`}`)
+        : selectedPlan.isTrial
         ? '14-Day Free Trial (Growth)'
         : `${selectedPlan.label} — ${billingCycle === 'annual'
             ? `${fmt(selectedPlan.annual)}/year`
@@ -437,11 +602,12 @@ export default function Register() {
         estateName: estate.estateName,
         estateCode: typeof estateCode === 'object' ? estateCode.estateCode : estateCode,
         billingLabel,
+        free: !isEstate && !!offer.free,
       });
       setStep(3);
     } catch (err) {
       clearSignupDone();
-      setError(err.response?.data?.message || 'Registration failed. Please try again.');
+      setError(err.response?.data?.message || err.message || 'Registration failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -458,13 +624,19 @@ export default function Register() {
         <EstateStep form={estate} onChange={setEst}
           onNext={() => setStep(2)} onBack={() => setStep(0)}/>
       )}
-      {step === 2 && (
+      {step === 2 && !isEstate && (
+        <SectorPlanStep siteType={estate.siteType} size={siteSize} onSize={setSiteSize}
+          selected={offer} onSelect={setOffer}
+          onNext={handleSubmit} onBack={() => setStep(1)} loading={loading} error={error}
+          billingCycle={billingCycle} onCycleChange={setBillingCycle}/>
+      )}
+      {step === 2 && isEstate && (
         <PlanStep selected={selectedPlan} onSelect={setSelectedPlan}
           onNext={handleSubmit} onBack={() => setStep(1)} loading={loading} error={error}
           billingCycle={billingCycle} onCycleChange={setBillingCycle}/>
       )}
       {step === 3 && (
-        <DoneStep estateName={done.estateName} estateCode={done.estateCode} billingLabel={done.billingLabel} siteType={estate.siteType}/>
+        <DoneStep estateName={done.estateName} estateCode={done.estateCode} billingLabel={done.billingLabel} siteType={estate.siteType} free={done.free}/>
       )}
       {step === 0 && (
         <p className="ax-faint text-center text-[11.5px] mt-5">By registering you agree to our Terms of Service and Privacy Policy.</p>
