@@ -874,7 +874,7 @@ function SectorUpgrade() {
                         {selected.free && (
                           <span className="text-xs font-bold px-2 py-0.5 rounded-full"
                             style={{ background: 'rgba(16,185,129,0.10)', color: '#10B981', border: '1px solid rgba(16,185,129,0.2)' }}>
-                            Free for schools
+                            Free for {site.type === 'hospital' ? 'hospitals' : 'schools'}
                           </span>
                         )}
                         {isCurrent && (

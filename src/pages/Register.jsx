@@ -427,7 +427,7 @@ function SectorPlanStep({ siteType, size, onSize, selected, onSelect, billingCyc
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="ax-strong font-semibold text-[14px]">{o.name}</span>
-                        {o.free && <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: 'rgba(16,185,129,0.14)', color: '#10B981' }}>Schools only</span>}
+                        {o.free && <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: 'rgba(16,185,129,0.14)', color: '#10B981' }}>{siteType === 'hospital' ? 'Free for hospitals' : 'Schools only'}</span>}
                       </div>
                       {o.note && <p className="ax-muted text-[11.5px] mt-0.5">{o.note}</p>}
                     </div>
